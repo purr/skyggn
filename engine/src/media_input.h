@@ -14,11 +14,18 @@ extern "C" {
 
 namespace skyggn {
 
+// what ffmpeg reads through: the stream windows hands over, and the time limit every read checks
+struct stream_source {
+    IStream* stream;
+    const deadline* limit;
+};
+
 struct format_closer {
     void operator()(AVFormatContext* f) const { avformat_close_input(&f); }
 };
 struct io_closer {
     void operator()(AVIOContext* io) const {
+        delete static_cast<stream_source*>(io->opaque);
         av_freep(&io->buffer);  // avio may have replaced the buffer it was given
         avio_context_free(&io);
     }
@@ -42,6 +49,11 @@ std::string name_hint(std::wstring_view extension);
 // read: avformat_find_stream_info is the caller's choice.
 HRESULT open_input(IStream* stream, const std::string& name, const AVInputFormat* forced, deadline* limit, io_ptr& io,
                    format_ptr& format);
+
+// avformat_find_stream_info under kMaxPixels: the probe decodes with codec contexts of its own.
+// shortcut: streams that only appear while probing (flv, mpeg program streams) get no options from
+// ffmpeg and keep its own limit; read packets until the streams settle first if that matters.
+int probe_streams(AVFormatContext* format);
 
 // whether avformat_find_stream_info must run. most formats (matroska, mp4, mp3) state every
 // stream's format and the length in their headers; probing then only costs time, since it reads

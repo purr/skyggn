@@ -12,6 +12,8 @@ HRESULT register_server(skyggn_scope scope);
 HRESULT unregister_server(skyggn_scope scope);
 HRESULT set_handled(skyggn_scope scope, std::wstring_view extension, bool handled);
 bool is_handled(skyggn_scope scope, std::wstring_view extension);
+// records that the user turned a file type off, so the next install keeps their choice
+HRESULT remember_type_turned_off(skyggn_scope scope);
 skyggn_handler effective_handler(std::wstring_view extension);
 // finds thumbnail registrations whose program is gone; deletes them when `remove` is set
 HRESULT find_dead(skyggn_scope scope, bool remove, UINT* count);

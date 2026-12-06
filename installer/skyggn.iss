@@ -70,6 +70,8 @@ var
     where it went }
   MovedFrom, MovedTo: TArrayOfString;
   Installed: Boolean;
+  { skyggnctl install failed: setup still ends, but with exit code 10 (inno setup's own are 1 to 8) }
+  RegistrationFailed: Boolean;
 
 procedure RunControl(const Arguments: String);
 var
@@ -125,10 +127,30 @@ begin
       if not DeleteFile(MovedTo[I]) then
         RestartReplace(MovedTo[I], '');
     { a test install for this account (skyggnctl install --user) would take priority over the one
-      for every user, so it is given back first; with none, this changes nothing }
-    RunControl('uninstall --user');
-    RunControl('install');
+      for every user, so it is given back first; with none, this changes nothing. its failure
+      must not keep the install below from running. }
+    try
+      RunControl('uninstall --user');
+    except
+      Log(GetExceptionMessage);
+    end;
+    { an exception here only showed a message: setup, silent ones included, reported success }
+    try
+      RunControl('install');
+    except
+      RegistrationFailed := True;
+      Log(GetExceptionMessage);
+      SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
+    end;
   end;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  if RegistrationFailed then
+    Result := 10
+  else
+    Result := 0;
 end;
 
 procedure DeinitializeSetup;
@@ -148,5 +170,20 @@ begin
   { while the files still exist: every file type gets its previous thumbnail handler back, so no
     entry points to a removed program afterwards }
   if CurUninstallStep = usUninstall then
-    RunControl('uninstall');
+  begin
+    { a test install for this account keeps its backups in the settings key deleted below }
+    try
+      RunControl('uninstall --user');
+    except
+      Log(GetExceptionMessage);
+    end;
+    { an exception in this step is fatal in inno setup: one type that could not be given back made
+      skyggn impossible to uninstall, on every try }
+    try
+      RunControl('uninstall');
+    except
+      Log(GetExceptionMessage);
+      SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
+    end;
+  end;
 end;

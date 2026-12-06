@@ -11,6 +11,34 @@ releases page.
   thumbnails at once. online-only cloud files are left alone, so nothing is downloaded. `skyggnctl prepare
   <folder> [--recursive]` does the same from a prompt, and `skyggnctl refresh` now makes three at a
   time too.
+- a crafted file can no longer hang or crash windows' thumbnail helper: an e-book whose cover is
+  another e-book no longer loops until the helper runs out of stack, video reads and seeks stop at
+  the time limit (a raw mpeg stream could take minutes before), heif tiles and archive listings
+  check it too, and decoders no longer make pictures of more than 128 megapixels (a 20 byte file
+  could claim 1 GB of pixels). larger pictures get no thumbnail, except jpeg files windows' own codec
+  reads at a fraction of their size.
+- video thumbnails with a badge or a tile no longer get a black frame once explorer shows them from
+  its cache (#1). windows keeps the smaller thumbnails of video types without transparency, so the
+  room around the badge is now filled with explorer's background: white, #191919 in dark mode, or the
+  high contrast window colour. after switching between light and dark mode, click **refresh
+  thumbnails** in the app. music and pictures keep real transparency.
+- windows' own account pictures and wallpapers no longer carry skyggn's badge in settings, the start
+  menu and on the sign-in screen. skyggn recognises them by name (`user.png`, `user-192.png`,
+  `image192.png`, `{guid}-Image192.jpg`, `img0.jpg`, `img19_1920x1200.jpg`,
+  `TouchKeyboardThemeDark000.jpg`), so a photo of yours named like that gets no badge either.
+- a missing ffmpeg dll makes the thumbnail fail instead of ending the process, and a same-named dll
+  outside skyggn's folder is never loaded instead.
+- uninstalling gives back every file type it can even when one fails, and the uninstaller finishes
+  instead of stopping for good on that failure. it also gives back the types of a test install for
+  the uninstalling account, and no longer needs windows' backup and restore privileges when skyggn
+  never took windows' own details list.
+- another program's details handler that took a file type after skyggn did is given back when the
+  type is turned off or skyggn is uninstalled, instead of being lost. updating no longer turns the
+  recommended file types back on when every type was turned off.
+- setup ends with exit code 10 when it could not register skyggn, so a silent install no longer
+  reports success.
+- release pages list the installer's sha-256 checksum in the text; there is no `SHA256SUMS.txt`
+  download any more.
 
 ## [0.1.1]
 

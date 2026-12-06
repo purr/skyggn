@@ -34,6 +34,7 @@ public:
     }
 
     bool timed_out() const { return timed_out_; }
+    const deadline& limit() const { return limit_; }
 
     // libarchive's callbacks; `data` is the source
     static la_ssize_t read(archive* reader, void* data, const void** buffer) {
@@ -143,6 +144,11 @@ HRESULT list_files(archive_source& source, std::vector<archive_file>& files) {
     RETURN_IF_FAILED_EXPECTED(open_archive(source, reader));
     archive_entry* entry = nullptr;
     for (int index = 0;; ++index) {
+        // entries without data never reach the read callback that checks the limit: a small
+        // compressed 7z header can list millions of them
+        if (source.limit().passed()) {
+            return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
         const HRESULT hr = next_entry(reader.get(), source, entry);
         RETURN_IF_FAILED_EXPECTED(hr);
         if (hr == S_FALSE) {
@@ -162,6 +168,9 @@ HRESULT read_file(archive_source& source, const archive_file& file, std::vector<
     RETURN_IF_FAILED_EXPECTED(open_archive(source, reader));
     archive_entry* entry = nullptr;
     for (int index = 0; index <= file.index; ++index) {
+        if (source.limit().passed()) {
+            return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
         const HRESULT hr = next_entry(reader.get(), source, entry);
         RETURN_IF_FAILED_EXPECTED(hr);
         RETURN_HR_IF_EXPECTED(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), hr == S_FALSE);

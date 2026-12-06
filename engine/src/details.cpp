@@ -351,7 +351,7 @@ HRESULT read_details(IStream* stream, std::wstring_view extension, const deadlin
     if (needs_probe(format.get())) {
         // a probe that fails (a damaged file, the time limit) leaves what the headers said, which is
         // still worth showing; the details it could not find stay empty
-        avformat_find_stream_info(format.get(), nullptr);
+        probe_streams(format.get());
     }
     return store_details(format.get(), store);
 }

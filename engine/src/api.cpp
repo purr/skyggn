@@ -175,7 +175,11 @@ CATCH_RETURN()
 
 SKYGGN_API HRESULT skyggn_set_handled(skyggn_scope scope, const wchar_t* extension, BOOL handled) try {
     RETURN_HR_IF_NULL(E_INVALIDARG, extension);
-    return set_handled(scope, extension, handled != FALSE);
+    const bool was_handled = is_handled(scope, extension);
+    RETURN_IF_FAILED(set_handled(scope, extension, handled != FALSE));
+    // the app and skyggnctl turn types off here; uninstall gives them back without this record.
+    // turning off a type that was not on is no choice to keep: it made a later install turn on none
+    return handled || !was_handled ? S_OK : remember_type_turned_off(scope);
 }
 CATCH_RETURN()
 

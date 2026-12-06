@@ -147,7 +147,14 @@ off, since they would land in that room; uninstalling puts them back.
 
 thumbnails smaller than 48 px get no badge; the file type shows from 128 px up. pictures named the
 way windows picks an app's icons (`name.targetsize-256.png`, `name.scale-200.png`) get no badge
-and no tile: windows draws the icons of the file types an app opens from them.
+and no tile: windows draws the icons of the file types an app opens from them. windows' account
+pictures and wallpapers (`user.png`, `user-192.png`, `image192.png`, `{guid}-Image192.jpg`,
+`img0.jpg`, `img19_1920x1200.jpg`) get no badge either, since settings, the start menu and the
+sign-in screen show them.
+
+windows keeps the smaller thumbnails of video types without transparency, so on videos the room
+around the badge is filled with explorer's background colour (white, or #191919 in dark mode).
+after switching between light and dark mode, click **refresh thumbnails** in the app.
 
 a file without a picture gets a tile with its kind's symbol and its file type. its colours come
 from the album for songs, so an album matches, and from all of the file's contents for everything

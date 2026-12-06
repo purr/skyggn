@@ -312,11 +312,12 @@ HRESULT take_details(std::wstring_view extension, skyggn_category category) {
     const std::wstring slot = details_slot(extension);
     const std::wstring backup = details_backup(extension);
     const std::wstring ours = id_of<PropertyHandler>();
-    // the handler before skyggn's is recorded once, the first time skyggn takes the type
-    if (!key_exists(root, backup)) {
-        const std::optional<std::wstring> current = read_string(root, slot, nullptr);
-        RETURN_IF_FAILED(
-            write_string(root, backup, L"Handler", current && !same_id(*current, ours) ? *current : L""));
+    // the handler before skyggn's is recorded the first time skyggn takes the type, and again when
+    // another program took the slot since: an update wrote over that program's handler for good
+    const std::optional<std::wstring> current_handler = read_string(root, slot, nullptr);
+    const bool someone_else = current_handler && !same_id(*current_handler, ours);
+    if (!key_exists(root, backup) || someone_else) {
+        RETURN_IF_FAILED(write_string(root, backup, L"Handler", someone_else ? *current_handler : L""));
     }
     const bool video = category == SKYGGN_CATEGORY_VIDEO;
     const std::wstring associations = associations_key(extension);
@@ -507,12 +508,26 @@ HRESULT register_server(skyggn_scope scope) {
     return S_OK;
 }
 
+// set when the user turns a file type off, so an update after every type was turned off does not
+// count as a fresh install. a registered server alone did not do: an uninstall that failed half way
+// leaves one behind, and a reinstall then turned on none of the recommended types.
+constexpr wchar_t kTypeTurnedOff[] = L"TypeTurnedOff";
+
+HRESULT remember_type_turned_off(skyggn_scope scope) {
+    constexpr DWORD yes = 1;
+    return HRESULT_FROM_WIN32(
+        RegSetKeyValueW(root_of(scope), kProductKey, kTypeTurnedOff, REG_DWORD, &yes, sizeof(yes)));
+}
+
 HRESULT install(skyggn_scope scope) {
     // an update installs over a working install: it keeps the file types the user chose, taking
     // each again so its registration is up to date, where turning on the recommended ones would
-    // undo every type the user turned off. only a fresh install (no type handled) gets those.
+    // undo every type the user turned off. only a fresh install gets those: no type handled, and
+    // none ever turned off by the user (kTypeTurnedOff), or an update after every type was turned
+    // off turned all the recommended ones back on.
     const auto handled = [&](const format_entry& entry) { return is_handled(scope, entry.format.extension); };
-    const bool update = std::ranges::any_of(formats(), handled);
+    const bool update =
+        flag_set(root_of(scope), kProductKey, kTypeTurnedOff) || std::ranges::any_of(formats(), handled);
     RETURN_IF_FAILED(register_server(scope));
     for (const format_entry& entry : formats()) {
         if (update ? handled(entry) : entry.format.recommended) {
@@ -524,13 +539,24 @@ HRESULT install(skyggn_scope scope) {
 
 HRESULT unregister_server(skyggn_scope scope) {
     const HKEY root = root_of(scope);
+    // one step that fails (windows' details list without the privileges, a key an admin may not
+    // write) must not keep every type pointing at skyggn: all are tried, and the first failure is
+    // returned before the server's own keys go
+    HRESULT first_failure = S_OK;
+    const auto note = [&](HRESULT hr) {
+        if (FAILED(LOG_IF_FAILED(hr)) && SUCCEEDED(first_failure)) {
+            first_failure = hr;
+        }
+    };
     if (scope == SKYGGN_SCOPE_MACHINE) {
-        RETURN_IF_FAILED(take_system_details(false));
+        note(take_system_details(false));
     }
     for (const format_entry& entry : formats()) {
-        const skyggn_format& format = entry.format;
-        RETURN_IF_FAILED(set_handled(scope, format.extension, false));
+        note(set_handled(scope, entry.format.extension, false));
     }
+    // cleared before a failure returns: a reinstall after a half-failed uninstall is a fresh install
+    note(ignore_missing(RegDeleteKeyValueW(root, kProductKey, kTypeTurnedOff)));
+    RETURN_IF_FAILED(first_failure);
     const std::wstring reader = id_of<PropertyReader>();
     for (const std::wstring& id : {server_id(), id_of<PropertyHandler>(), reader}) {
         RETURN_IF_FAILED(ignore_missing(RegDeleteTreeW(root, server_key(id).c_str())));
@@ -604,9 +630,14 @@ bool is_handled(skyggn_scope scope, std::wstring_view requested) {
 }
 
 HRESULT take_system_details(bool take) {
+    const HKEY root = HKEY_LOCAL_MACHINE;
+    // nothing taken, nothing to give back: opening windows' list needs the backup and restore
+    // privileges, which a hardened admin token may lack, and that failure stopped every uninstall
+    if (!take && !key_exists(root, kTakenSystemDetailsKey)) {
+        return S_OK;
+    }
     wil::unique_hkey system;
     RETURN_IF_FAILED(open_system_details(system));
-    const HKEY root = HKEY_LOCAL_MACHINE;
     for (const format_entry& entry : formats()) {
         const std::wstring extension = entry.format.extension;
         if (!entry.details) {

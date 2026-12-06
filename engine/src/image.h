@@ -7,6 +7,12 @@
 
 namespace skyggn {
 
+// the most pixels a picture is decoded at. a few bytes can claim any size: with ffmpeg's own
+// limit (INT_MAX) a 20 byte .qoi claiming 16384 x 16383 pixels took about 1 GB before any pixel
+// was read, and a one-colour 40000 x 40000 png inflates 6 GB in windows' codecs.
+// shortcut: 128 megapixels, raise it when real photos or panoramas past that lose their thumbnails.
+constexpr int64_t kMaxPixels = int64_t{128} << 20;
+
 struct image {
     int width = 0;
     int height = 0;

@@ -15,7 +15,8 @@ HRESULT make_thumbnail_image(IStream* stream, UINT size, const settings& options
                              skyggn_damage* damage = nullptr);
 
 // the same, as the bitmap windows asks thumbnail providers for (premultiplied 32-bit). `transparent`
-// tells whether it has transparent parts, the room around a badge.
+// tells whether it has transparent parts, the room around a badge. for video types, whose smaller
+// thumbnails windows keeps without alpha, those parts are laid over explorer's background instead.
 HRESULT make_thumbnail(IStream* stream, UINT size, const settings& options, HBITMAP* bitmap, bool* transparent);
 
 }  // namespace skyggn

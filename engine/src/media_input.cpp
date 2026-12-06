@@ -1,9 +1,13 @@
 #include "media_input.h"
 
+#include "image.h"
+
 #include <wil/resource.h>
 #include <wil/result.h>
 
 #include <cstdio>
+#include <memory>
+#include <vector>
 
 namespace skyggn {
 
@@ -11,17 +15,27 @@ namespace {
 
 constexpr int kIoBufferSize = 64 * 1024;
 
-// ffmpeg reads the file through the IStream windows hands to skyggn
+// ffmpeg reads the file through the IStream windows hands to skyggn. ffmpeg asks the interrupt
+// callback only while probing, so a demuxer that reads its way to a seek target (a raw mpeg
+// stream) or through huge headers ran past the time limit; every read and seek checks it here.
 int read_stream(void* opaque, uint8_t* buffer, int size) {
+    const auto* source = static_cast<const stream_source*>(opaque);
+    if (source->limit->passed()) {
+        return AVERROR_EXIT;
+    }
     ULONG read = 0;
-    if (FAILED(static_cast<IStream*>(opaque)->Read(buffer, static_cast<ULONG>(size), &read))) {
+    if (FAILED(source->stream->Read(buffer, static_cast<ULONG>(size), &read))) {
         return AVERROR(EIO);
     }
     return read == 0 ? AVERROR_EOF : static_cast<int>(read);
 }
 
 int64_t seek_stream(void* opaque, int64_t offset, int whence) {
-    auto* stream = static_cast<IStream*>(opaque);
+    const auto* source = static_cast<const stream_source*>(opaque);
+    if (source->limit->passed()) {
+        return AVERROR_EXIT;
+    }
+    IStream* stream = source->stream;
     if (whence & AVSEEK_SIZE) {
         STATSTG stat{};
         if (FAILED(stream->Stat(&stat, STATFLAG_NONAME))) {
@@ -101,14 +115,17 @@ std::string name_hint(std::wstring_view extension) {
 
 HRESULT open_input(IStream* stream, const std::string& name, const AVInputFormat* forced, deadline* limit, io_ptr& io,
                    format_ptr& format) {
+    auto source = std::make_unique<stream_source>(stream, limit);
     auto* buffer = static_cast<unsigned char*>(av_malloc(kIoBufferSize));
     RETURN_IF_NULL_ALLOC(buffer);
-    AVIOContext* context = avio_alloc_context(buffer, kIoBufferSize, 0, stream, read_stream, nullptr, seek_stream);
+    AVIOContext* context =
+        avio_alloc_context(buffer, kIoBufferSize, 0, source.get(), read_stream, nullptr, seek_stream);
     if (!context) {
         av_free(buffer);
         return E_OUTOFMEMORY;
     }
     io.reset(context);
+    source.release();  // io_closer deletes it with the context
 
     AVFormatContext* opened = avformat_alloc_context();
     RETURN_IF_NULL_ALLOC(opened);
@@ -121,6 +138,18 @@ HRESULT open_input(IStream* stream, const std::string& name, const AVInputFormat
     }
     format.reset(opened);
     return S_OK;
+}
+
+int probe_streams(AVFormatContext* format) {
+    std::vector<AVDictionary*> options(format->nb_streams, nullptr);
+    for (AVDictionary*& stream_options : options) {
+        av_dict_set_int(&stream_options, "max_pixels", kMaxPixels, 0);
+    }
+    const int result = avformat_find_stream_info(format, options.data());
+    for (AVDictionary*& stream_options : options) {
+        av_dict_free(&stream_options);
+    }
+    return result;
 }
 
 bool needs_probe(const AVFormatContext* format) {

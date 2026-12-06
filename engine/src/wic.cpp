@@ -53,15 +53,15 @@ HRESULT best_frame(IWICBitmapDecoder* decoder, std::wstring_view extension, wil:
     const bool icon = CompareStringOrdinal(extension.data(), static_cast<int>(extension.size()), L".ico", -1, TRUE) ==
                       CSTR_EQUAL;
     UINT best = 0;
-    UINT best_area = 0;
+    uint64_t best_area = 0;  // 32 bits wrapped for a 65536 x 65536 frame and picked the wrong one
     for (UINT i = 0; icon && i < count; ++i) {
         wil::com_ptr<IWICBitmapFrameDecode> candidate;
         UINT width = 0;
         UINT height = 0;
         if (SUCCEEDED(decoder->GetFrame(i, &candidate)) && SUCCEEDED(candidate->GetSize(&width, &height)) &&
-            width * height > best_area) {
+            uint64_t{width} * height > best_area) {
             best = i;
-            best_area = width * height;
+            best_area = uint64_t{width} * height;
         }
     }
     return decoder->GetFrame(best, &frame);
@@ -81,6 +81,11 @@ HRESULT wic_image(IStream* stream, UINT size, std::wstring_view extension, image
     UINT height = 0;
     RETURN_IF_FAILED(frame->GetSize(&width, &height));
     RETURN_HR_IF(HRESULT_FROM_WIN32(ERROR_INVALID_DATA), width == 0 || height == 0);
+    // the scaler reads every source pixel, except jpeg's, which decodes at a fraction of its size
+    GUID container{};
+    RETURN_IF_FAILED(decoder->GetContainerFormat(&container));
+    RETURN_HR_IF_EXPECTED(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                          container != GUID_ContainerFormatJpeg && int64_t{width} * height > kMaxPixels);
     const int rotation = rotation_of(frame.get());
     const double scale = fit_scale(width, height, rotation, size);
     const UINT scaled_width = std::max(1u, static_cast<UINT>(std::lround(width * scale)));

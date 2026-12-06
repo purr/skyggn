@@ -10,6 +10,10 @@ public static class Registration
 {
     private const int ErrorCancelled = 1223;
 
+    // one elevated skyggnctl at a time: the app stays usable while one runs, and an uninstall that
+    // overlapped a types change could delete the server the new types point at
+    private static readonly SemaphoreSlim ElevatedRun = new(1, 1);
+
     // where skyggn is registered: for every user (the installer), for this user only (a
     // developer build turned on with skyggnctl install --user), or nowhere
     public static Scope? ActiveScope =>
@@ -82,6 +86,19 @@ public static class Registration
     public static Task<bool> SetSystemDetailsAsync(bool take) => RunElevatedAsync(take ? "system-details on" : "system-details off");
 
     private static async Task<bool> RunElevatedAsync(string arguments)
+    {
+        await ElevatedRun.WaitAsync();
+        try
+        {
+            return await RunElevatedAloneAsync(arguments);
+        }
+        finally
+        {
+            ElevatedRun.Release();
+        }
+    }
+
+    private static async Task<bool> RunElevatedAloneAsync(string arguments)
     {
         var control = Path.Combine(AppContext.BaseDirectory, "skyggnctl.exe");
         var start = new ProcessStartInfo(control, arguments)

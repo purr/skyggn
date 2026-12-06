@@ -1,6 +1,6 @@
 # builds skyggn on every push and pull request. a pushed version tag (v1.2.3) also
-# publishes a github release: the installer, its checksum, and that version's section of
-# CHANGELOG.md as the release text.
+# publishes a github release: the installer, with that version's section of CHANGELOG.md and
+# the installer's sha-256 checksum as the release text.
 #
 # to release: set the version in CMakeLists.txt, add a "## [1.2.3]" section to CHANGELOG.md,
 # commit, then push the tag:  git tag v1.2.3 && git push origin v1.2.3
@@ -81,9 +81,6 @@ jobs:
           $setup = "skyggn-${{ steps.version.outputs.version }}-x64-setup.exe"
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item "build/dist/$setup" dist/
-          # the format sha256sum -c reads: hash, two spaces, file name
-          $hash = (Get-FileHash "dist/$setup" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $setup" | Out-File dist/SHA256SUMS.txt -Encoding ascii
           Get-ChildItem dist | Format-Table Name, Length
 
       - name: upload
@@ -126,14 +123,20 @@ jobs:
             echo "::error::CHANGELOG.md has no text under '## [$VERSION]'"
             exit 1
           fi
+          SETUP="skyggn-$VERSION-x64-setup.exe"
+          HASH=$(sha256sum "dist/$SETUP" | cut -d ' ' -f 1)
+          # the pipe hides a failing sha256sum; an empty cell must not reach the release page
+          if [ -z "$HASH" ]; then
+            echo "::error::no checksum for dist/$SETUP"
+            exit 1
+          fi
           cat >> notes.md <<EOF
 
           ## download
 
-          | file | what |
-          | --- | --- |
-          | \`skyggn-$VERSION-x64-setup.exe\` | the installer, for windows 10 and 11 on x64 |
-          | \`SHA256SUMS.txt\` | its sha-256 checksum |
+          | file | what | sha-256 |
+          | --- | --- | --- |
+          | \`$SETUP\` | the installer, for windows 10 and 11 on x64 | \`$HASH\` |
 
           the setup asks for admin rights once and turns skyggn on for every user of the pc. it is
           not code-signed, so windows smartscreen asks first: **more info**, then **run anyway**.

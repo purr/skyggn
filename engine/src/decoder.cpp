@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cwctype>
 #include <memory>
 #include <optional>
 #include <string>
@@ -97,7 +98,7 @@ HRESULT open_media(IStream* stream, const std::string& name, const AVInputFormat
                    io_ptr& io, format_ptr& format) {
     RETURN_IF_FAILED_EXPECTED(open_input(stream, name, forced, limit, io, format));
     if (needs_probe_for_picture(format.get(), still)) {
-        if (int error = avformat_find_stream_info(format.get(), nullptr); error < 0) {
+        if (int error = probe_streams(format.get()); error < 0) {
             return from_av(error);
         }
     }
@@ -154,6 +155,7 @@ HRESULT open_decoder(const AVStream* stream, UINT size, bool low_impact, codec_p
     }
     codec->pkt_timebase = stream->time_base;
     codec->skip_frame = AVDISCARD_NONKEY;
+    codec->max_pixels = kMaxPixels;
     // frame threading holds back several frames before the first comes out; slices do not
     codec->thread_type = FF_THREAD_SLICE;
     codec->thread_count = low_impact ? 1 : 0;
@@ -578,6 +580,10 @@ HRESULT grid_image(AVFormatContext* format, const AVStreamGroup* group, UINT siz
     frame_ptr frame(av_frame_alloc());
     RETURN_IF_NULL_ALLOC(frame.get());
     for (unsigned t = 0; t < grid->nb_tiles; ++t) {
+        // thousands of tile entries can point at one big tile, each a full decode
+        if (limit.passed()) {
+            return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
         const unsigned index = grid->offsets[t].idx;
         if (index >= group->nb_streams || !packets[index]) {
             continue;  // a tile the file does not have keeps the grid's background colour
@@ -643,6 +649,7 @@ HRESULT decode_in_memory(AVCodecID codec_id, const std::vector<uint8_t>& bytes, 
     RETURN_HR_IF_NULL(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), decoder);
     codec_ptr codec(avcodec_alloc_context3(decoder));
     RETURN_IF_NULL_ALLOC(codec.get());
+    codec->max_pixels = kMaxPixels;
     codec->thread_type = FF_THREAD_SLICE;
     codec->thread_count = low_impact ? 1 : 0;
     // camera previews are often full-size jpegs: decode them at a fraction of that where possible
@@ -729,6 +736,137 @@ bool is_app_icon_picture(std::wstring_view file_name) {
     return false;
 }
 
+bool same_text(std::wstring_view a, std::wstring_view b) {
+    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) ==
+           CSTR_EQUAL;
+}
+
+// a guid as windows writes it in file names, with or without braces
+bool is_guid(std::wstring_view text) {
+    if (text.size() == 38 && text.front() == L'{' && text.back() == L'}') {
+        text = text.substr(1, 36);
+    }
+    if (text.size() != 36) {
+        return false;
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? text[i] != L'-' : !iswxdigit(text[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// iswdigit also takes superscripts like ², which std::stoi then throws on: img².jpg got no thumbnail
+bool is_ascii_digit(wchar_t c) {
+    return c >= L'0' && c <= L'9';
+}
+
+// the sizes windows writes account pictures in
+bool is_account_picture_size(std::wstring_view digits) {
+    for (const std::wstring_view size : {L"32", L"40", L"48", L"64", L"96", L"192", L"208", L"240", L"424", L"448",
+                                         L"1080"}) {
+        if (digits == size) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// windows' account pictures, which the settings app, the start menu and the sign-in screen show
+// through the thumbnail handler of their type: they carried skyggn's badge. the generic ones are
+// user.png, guest.png and user-192.png; a user's own are image192.png, image-192.png and
+// {guid}-Image192.jpg in the AccountPictures folders, in the sizes windows writes. a photo named
+// image1.jpg keeps its badge; one named image192.jpg loses it.
+bool is_account_picture(std::wstring_view file_name) {
+    const std::wstring_view base = file_name.substr(0, file_name.rfind(L'.'));
+    if (same_text(base, L"user") || same_text(base, L"guest")) {
+        return true;
+    }
+    size_t digits = base.size();
+    while (digits > 0 && is_ascii_digit(base[digits - 1])) {
+        --digits;
+    }
+    if (digits == base.size() || !is_account_picture_size(base.substr(digits))) {
+        return false;
+    }
+    std::wstring_view head = base.substr(0, digits);
+    if (head.ends_with(L'-')) {
+        head.remove_suffix(1);
+    }
+    for (const std::wstring_view word : {std::wstring_view(L"user"), std::wstring_view(L"image")}) {
+        if (head.size() < word.size() || !same_text(head.substr(head.size() - word.size()), word)) {
+            continue;
+        }
+        std::wstring_view before = head.substr(0, head.size() - word.size());
+        if (before.empty()) {
+            return true;
+        }
+        if (word == L"image" && before.ends_with(L'-')) {
+            before.remove_suffix(1);
+            return is_guid(before);
+        }
+    }
+    return false;
+}
+
+bool starts_with_text(std::wstring_view text, std::wstring_view prefix) {
+    return text.size() >= prefix.size() && same_text(text.substr(0, prefix.size()), prefix);
+}
+
+// how many digits `text` starts with
+size_t leading_digits(std::wstring_view text) {
+    size_t count = 0;
+    while (count < text.size() && is_ascii_digit(text[count])) {
+        ++count;
+    }
+    return count;
+}
+
+// the pictures windows ships for the desktop, the lock screen and the touch keyboard (in
+// C:\Windows\Web: img0.jpg, img19_1920x1200.jpg, img100.jpg, TouchKeyboardThemeDark000.jpg), which
+// settings offers through the thumbnail handler. phone photos named like IMG20240101123456.jpg have
+// more digits and keep their badge.
+bool is_windows_wallpaper(std::wstring_view file_name) {
+    const std::wstring_view base = file_name.substr(0, file_name.rfind(L'.'));
+    for (const std::wstring_view keyboard :
+         {std::wstring_view(L"TouchKeyboardThemeDark"), std::wstring_view(L"TouchKeyboardThemeLight")}) {
+        if (starts_with_text(base, keyboard)) {
+            const std::wstring_view rest = base.substr(keyboard.size());
+            return !rest.empty() && leading_digits(rest) == rest.size();
+        }
+    }
+    if (!starts_with_text(base, L"img")) {
+        return false;
+    }
+    std::wstring_view rest = base.substr(3);
+    const size_t number = leading_digits(rest);
+    if (number == 0 || number > 3 || (number > 1 && rest.front() == L'0')) {
+        return false;
+    }
+    // windows ships img0 to img50 and img100 to img105; a camera's IMG001 or img12345 keeps its badge
+    const int value = std::stoi(std::wstring(rest.substr(0, number)));
+    if ((value > 50 && value < 100) || value > 105) {
+        return false;
+    }
+    rest.remove_prefix(number);
+    if (rest.empty()) {
+        return true;
+    }
+    // a size variant: _1920x1200
+    if (rest.front() != L'_') {
+        return false;
+    }
+    rest.remove_prefix(1);
+    const size_t width = leading_digits(rest);
+    if (width == 0 || width >= rest.size() || rest[width] != L'x') {
+        return false;
+    }
+    rest.remove_prefix(width + 1);
+    return !rest.empty() && leading_digits(rest) == rest.size();
+}
+
 // an adobe design file's picture: the best of the previews it carries that decodes (design.h).
 // without one, an illustrator file with pdf content gets its page drawn. the previews come first
 // because an illustrator file saved without pdf content has a page that only says so.
@@ -773,9 +911,12 @@ HRESULT picture_of(IStream* stream, UINT size, const settings& options, const de
         inner.attach(SHCreateMemStream(packed.data.data(), static_cast<UINT>(packed.data.size())));
         RETURN_IF_NULL_ALLOC(inner.get());
         const std::wstring inner_extension = PathFindExtensionW(packed.name.c_str());
+        const format_entry* inner_known = find_format(inner_extension);
+        // an e-book whose cover is another e-book (or a zip holding itself) recursed until the stack ran out
+        RETURN_HR_IF_EXPECTED(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                              inner_known && inner_known->read == reader::archive);
         std::wstring no_album;
-        return picture_of(inner.get(), size, options, limit, inner_extension, find_format(inner_extension), picture,
-                          no_album);
+        return picture_of(inner.get(), size, options, limit, inner_extension, inner_known, picture, no_album);
     }
     if (known && known->read == reader::wic) {
         if (SUCCEEDED(wic_image(stream, size, extension, picture))) {
@@ -844,17 +985,23 @@ HRESULT make_thumbnail_image(IStream* stream, UINT size, const settings& chosen,
     const deadline limit{std::chrono::steady_clock::now() + std::chrono::milliseconds(chosen.time_limit_ms)};
     const std::wstring name = stream_name(stream);
     const std::wstring extension = PathFindExtensionW(name.c_str());
-    // an app's own picture of a file type is drawn as it is: no badge, no tile (is_app_icon_picture).
-    // a damage check (skyggn_check) keeps the tile it asked for: with it, a missing picture is not a
-    // failure, so any failure left is real, and the check's picture is thrown away anyway.
+    // an app's own picture of a file type and windows' own account pictures and wallpapers are drawn
+    // as they are: no badge, no tile (is_app_icon_picture, is_account_picture, is_windows_wallpaper).
+    // a damage check (skyggn_check) keeps
+    // the tile it asked for: with it, a missing picture is not a failure, so any failure left is
+    // real, and the check's picture is thrown away anyway.
     settings options = chosen;
-    if (is_app_icon_picture(PathFindFileNameW(name.c_str()))) {
+    const std::wstring_view file_name = PathFindFileNameW(name.c_str());
+    const format_entry* known = find_format(extension);
+    // windows' own pictures are images; a video named image192.mp4 keeps its badge and its tile
+    const bool picture_file = known && known->format.category == SKYGGN_CATEGORY_IMAGE;
+    if (is_app_icon_picture(file_name) ||
+        (picture_file && (is_account_picture(file_name) || is_windows_wallpaper(file_name)))) {
         options.badge.style = SKYGGN_BADGE_NONE;
         if (!damage) {
             options.placeholder = SKYGGN_PLACEHOLDER_NONE;
         }
     }
-    const format_entry* known = find_format(extension);
     // a file type skyggn does not list (a handler registered by hand) counts as video
     const skyggn_category category = known ? known->format.category : SKYGGN_CATEGORY_VIDEO;
     // the picture fits inside the room the badge needs around it
@@ -900,9 +1047,65 @@ HRESULT make_thumbnail_image(IStream* stream, UINT size, const settings& chosen,
     return S_OK;
 }
 
+namespace {
+
+// windows stores the 256 and 768 px thumbnails of video types as jpeg and the 96 and 32 px ones
+// without alpha, made from the 1280 px one it asks for (measured 2026-12-06, windows 11): every
+// transparent pixel came back black after a refresh, the room around the badge and a tile's
+// corners. audio and image types keep alpha. a per-user Treatment or ThumbnailCutoff on the video
+// type does not change it; only the perceived type does, which explorer's video features need.
+bool windows_drops_alpha(const std::wstring& extension) {
+    PERCEIVED type = PERCEIVED_TYPE_UNSPECIFIED;
+    PERCEIVEDFLAG flags = 0;
+    return SUCCEEDED(AssocGetPerceivedType(extension.c_str(), &type, &flags, nullptr)) && type == PERCEIVED_TYPE_VIDEO;
+}
+
+// the background of explorer's item view: the high contrast theme's window colour, else white
+// (assumed, not measured), or #191919 in dark mode (measured in explorer 2026-12-06). a thumbnail keeps the colour of the mode it
+// was made in until windows makes it again.
+uint32_t explorer_background() {
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+        (contrast.dwFlags & HCF_HIGHCONTRASTON)) {
+        const COLORREF window = GetSysColor(COLOR_WINDOW);
+        return uint32_t{GetRValue(window)} << 16 | uint32_t{GetGValue(window)} << 8 | GetBValue(window);
+    }
+    DWORD light = 1;
+    DWORD bytes = sizeof(light);
+    const LSTATUS read =
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &bytes);
+    // windows without the value (10 before 1809) has no dark mode for apps; any other failure is
+    // logged, and the thumbnail is still made, on white
+    if (read != ERROR_FILE_NOT_FOUND) {
+        LOG_IF_WIN32_ERROR(read);
+    }
+    return light ? 0xffffffu : 0x191919u;
+}
+
+// lays the picture over a solid colour: premultiplied pixels keep their colour, the colour shows
+// through where they are transparent
+void settle_on(image& picture, uint32_t rgb) {
+    for (uint32_t& pixel : picture.pixels) {
+        const uint32_t clear = 255 - (pixel >> 24);
+        uint32_t settled = 0xff000000u;
+        for (int shift = 0; shift < 24; shift += 8) {
+            const uint32_t over = ((pixel >> shift) & 0xff) + (((rgb >> shift) & 0xff) * clear + 127) / 255;
+            settled |= std::min(over, 255u) << shift;
+        }
+        pixel = settled;
+    }
+    picture.transparent = false;
+}
+
+}  // namespace
+
 HRESULT make_thumbnail(IStream* stream, UINT size, const settings& options, HBITMAP* bitmap, bool* transparent) {
     image picture;
     RETURN_IF_FAILED_EXPECTED(make_thumbnail_image(stream, size, options, picture));
+    if (picture.transparent && windows_drops_alpha(PathFindExtensionW(stream_name(stream).c_str()))) {
+        settle_on(picture, explorer_background());
+    }
     *transparent = picture.transparent;
     return to_bitmap(picture, bitmap);
 }

@@ -3,7 +3,7 @@
 what changed in each release of skyggn. a release's section here is also its text on the
 releases page.
 
-## [unreleased]
+## [0.1.3]
 
 - windows' own account pictures and wallpapers are recognised by their contents instead of their
   names: a photo of yours called `user.png` or `img12.jpg` keeps its badge, and a picture windows

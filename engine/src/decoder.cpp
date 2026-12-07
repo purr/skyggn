@@ -16,6 +16,7 @@
 #include "tonemap.h"
 #include "wic.h"
 
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <wil/com.h>
 #include <wil/resource.h>
@@ -25,7 +26,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <cwctype>
 #include <memory>
 #include <optional>
 #include <string>
@@ -736,135 +736,97 @@ bool is_app_icon_picture(std::wstring_view file_name) {
     return false;
 }
 
-bool same_text(std::wstring_view a, std::wstring_view b) {
-    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) ==
-           CSTR_EQUAL;
+// the folders windows keeps its own pictures in: the wallpapers, lock screens and touch keyboard
+// themes it ships (Web), the user's account pictures, the copies of them the sign-in screen reads
+// (PublicUserTiles), and the generic user.png and guest.png
+std::vector<std::wstring> windows_picture_folders() {
+    std::vector<std::wstring> folders;
+    const auto add = [&](REFKNOWNFOLDERID id, const wchar_t* below) {
+        wil::unique_cotaskmem_string path;
+        if (SUCCEEDED(LOG_IF_FAILED(SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &path)))) {
+            folders.push_back(std::wstring(path.get()) + below);
+        }
+    };
+    add(FOLDERID_Windows, L"\\Web");
+    add(FOLDERID_AccountPictures, L"");
+    add(FOLDERID_PublicUserTiles, L"");
+    add(FOLDERID_ProgramData, L"\\Microsoft\\User Account Pictures");
+    // the copies of the current wallpaper settings shows, the pc maker's lock screen, and the
+    // spotlight pictures windows downloads for the desktop
+    add(FOLDERID_RoamingAppData, L"\\Microsoft\\Windows\\Themes");
+    add(FOLDERID_System, L"\\oobe\\info\\backgrounds");
+    add(FOLDERID_LocalAppData,
+        L"\\Packages\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\LocalCache\\Microsoft\\IrisService");
+    return folders;
 }
 
-// a guid as windows writes it in file names, with or without braces
-bool is_guid(std::wstring_view text) {
-    if (text.size() == 38 && text.front() == L'{' && text.back() == L'}') {
-        text = text.substr(1, 36);
-    }
-    if (text.size() != 36) {
-        return false;
-    }
-    for (size_t i = 0; i < text.size(); ++i) {
-        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
-        if (dash ? text[i] != L'-' : !iswxdigit(text[i])) {
-            return false;
+// whether the file at `path` holds exactly the bytes of `stream`
+HRESULT same_contents(const std::wstring& path, IStream* stream, const deadline& limit, bool& same) {
+    same = false;
+    wil::unique_hfile file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    RETURN_LAST_ERROR_IF(!file);
+    RETURN_IF_FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr));
+    constexpr ULONG kBlock = 256 * 1024;
+    std::vector<uint8_t> ours(kBlock);
+    std::vector<uint8_t> theirs(kBlock);
+    for (;;) {
+        if (limit.passed()) {
+            return S_OK;  // not compared to the end: the badge stays
+        }
+        ULONG read = 0;
+        RETURN_IF_FAILED(stream->Read(ours.data(), kBlock, &read));
+        DWORD got = 0;
+        RETURN_IF_WIN32_BOOL_FALSE(ReadFile(file.get(), theirs.data(), kBlock, &got, nullptr));
+        if (read != got || std::memcmp(ours.data(), theirs.data(), read) != 0) {
+            return S_OK;
+        }
+        if (read == 0) {
+            same = true;
+            return S_OK;
         }
     }
-    return true;
 }
 
-// iswdigit also takes superscripts like ², which std::stoi then throws on: img².jpg got no thumbnail
-bool is_ascii_digit(wchar_t c) {
-    return c >= L'0' && c <= L'9';
-}
-
-// the sizes windows writes account pictures in
-bool is_account_picture_size(std::wstring_view digits) {
-    for (const std::wstring_view size : {L"32", L"40", L"48", L"64", L"96", L"192", L"208", L"240", L"424", L"448",
-                                         L"1080"}) {
-        if (digits == size) {
-            return true;
+// whether `stream` is one of windows' own pictures, which the settings app, the start menu and the
+// sign-in screen show through the thumbnail handler of their type: they carried skyggn's badge.
+// recognised by contents, size first and then every byte, because the handler only sees the file's
+// name: matching names took the badge off a photo called user.png or img12.jpg, and a rule per name
+// missed every picture windows adds later. about 60 files in 16 folders, listed per call.
+HRESULT find_windows_picture(IStream* stream, const deadline& limit, bool& found) {
+    found = false;
+    STATSTG stat{};
+    RETURN_IF_FAILED(stream->Stat(&stat, STATFLAG_NONAME));
+    std::vector<std::wstring> folders = windows_picture_folders();
+    for (size_t next = 0; next < folders.size() && !found; ++next) {
+        const std::wstring folder = folders[next];  // a copy: push_back below may move the vector
+        WIN32_FIND_DATAW data{};
+        wil::unique_hfind find(FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &data,
+                                                FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
+        if (!find) {
+            const DWORD error = GetLastError();
+            // a folder this pc does not have, or another account's pictures in PublicUserTiles
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_ACCESS_DENIED) {
+                continue;
+            }
+            RETURN_WIN32(error);
         }
+        do {
+            const std::wstring_view name = data.cFileName;
+            if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                // links to other folders are not followed, as they can loop
+                if (name != L"." && name != L".." && !(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                    folders.push_back(folder + L'\\' + data.cFileName);
+                }
+                continue;
+            }
+            const uint64_t size = uint64_t{data.nFileSizeHigh} << 32 | data.nFileSizeLow;
+            if (size == stat.cbSize.QuadPart) {
+                RETURN_IF_FAILED(same_contents(folder + L'\\' + data.cFileName, stream, limit, found));
+            }
+        } while (!found && FindNextFileW(find.get(), &data));
     }
-    return false;
-}
-
-// windows' account pictures, which the settings app, the start menu and the sign-in screen show
-// through the thumbnail handler of their type: they carried skyggn's badge. the generic ones are
-// user.png, guest.png and user-192.png; a user's own are image192.png, image-192.png and
-// {guid}-Image192.jpg in the AccountPictures folders, in the sizes windows writes. a photo named
-// image1.jpg keeps its badge; one named image192.jpg loses it.
-bool is_account_picture(std::wstring_view file_name) {
-    const std::wstring_view base = file_name.substr(0, file_name.rfind(L'.'));
-    if (same_text(base, L"user") || same_text(base, L"guest")) {
-        return true;
-    }
-    size_t digits = base.size();
-    while (digits > 0 && is_ascii_digit(base[digits - 1])) {
-        --digits;
-    }
-    if (digits == base.size() || !is_account_picture_size(base.substr(digits))) {
-        return false;
-    }
-    std::wstring_view head = base.substr(0, digits);
-    if (head.ends_with(L'-')) {
-        head.remove_suffix(1);
-    }
-    for (const std::wstring_view word : {std::wstring_view(L"user"), std::wstring_view(L"image")}) {
-        if (head.size() < word.size() || !same_text(head.substr(head.size() - word.size()), word)) {
-            continue;
-        }
-        std::wstring_view before = head.substr(0, head.size() - word.size());
-        if (before.empty()) {
-            return true;
-        }
-        if (word == L"image" && before.ends_with(L'-')) {
-            before.remove_suffix(1);
-            return is_guid(before);
-        }
-    }
-    return false;
-}
-
-bool starts_with_text(std::wstring_view text, std::wstring_view prefix) {
-    return text.size() >= prefix.size() && same_text(text.substr(0, prefix.size()), prefix);
-}
-
-// how many digits `text` starts with
-size_t leading_digits(std::wstring_view text) {
-    size_t count = 0;
-    while (count < text.size() && is_ascii_digit(text[count])) {
-        ++count;
-    }
-    return count;
-}
-
-// the pictures windows ships for the desktop, the lock screen and the touch keyboard (in
-// C:\Windows\Web: img0.jpg, img19_1920x1200.jpg, img100.jpg, TouchKeyboardThemeDark000.jpg), which
-// settings offers through the thumbnail handler. phone photos named like IMG20240101123456.jpg have
-// more digits and keep their badge.
-bool is_windows_wallpaper(std::wstring_view file_name) {
-    const std::wstring_view base = file_name.substr(0, file_name.rfind(L'.'));
-    for (const std::wstring_view keyboard :
-         {std::wstring_view(L"TouchKeyboardThemeDark"), std::wstring_view(L"TouchKeyboardThemeLight")}) {
-        if (starts_with_text(base, keyboard)) {
-            const std::wstring_view rest = base.substr(keyboard.size());
-            return !rest.empty() && leading_digits(rest) == rest.size();
-        }
-    }
-    if (!starts_with_text(base, L"img")) {
-        return false;
-    }
-    std::wstring_view rest = base.substr(3);
-    const size_t number = leading_digits(rest);
-    if (number == 0 || number > 3 || (number > 1 && rest.front() == L'0')) {
-        return false;
-    }
-    // windows ships img0 to img50 and img100 to img105; a camera's IMG001 or img12345 keeps its badge
-    const int value = std::stoi(std::wstring(rest.substr(0, number)));
-    if ((value > 50 && value < 100) || value > 105) {
-        return false;
-    }
-    rest.remove_prefix(number);
-    if (rest.empty()) {
-        return true;
-    }
-    // a size variant: _1920x1200
-    if (rest.front() != L'_') {
-        return false;
-    }
-    rest.remove_prefix(1);
-    const size_t width = leading_digits(rest);
-    if (width == 0 || width >= rest.size() || rest[width] != L'x') {
-        return false;
-    }
-    rest.remove_prefix(width + 1);
-    return !rest.empty() && leading_digits(rest) == rest.size();
+    return stream->Seek({}, STREAM_SEEK_SET, nullptr);
 }
 
 // an adobe design file's picture: the best of the previews it carries that decodes (design.h).
@@ -986,17 +948,22 @@ HRESULT make_thumbnail_image(IStream* stream, UINT size, const settings& chosen,
     const std::wstring name = stream_name(stream);
     const std::wstring extension = PathFindExtensionW(name.c_str());
     // an app's own picture of a file type and windows' own account pictures and wallpapers are drawn
-    // as they are: no badge, no tile (is_app_icon_picture, is_account_picture, is_windows_wallpaper).
+    // as they are: no badge, no tile (is_app_icon_picture, find_windows_picture).
     // a damage check (skyggn_check) keeps
     // the tile it asked for: with it, a missing picture is not a failure, so any failure left is
     // real, and the check's picture is thrown away anyway.
     settings options = chosen;
     const std::wstring_view file_name = PathFindFileNameW(name.c_str());
     const format_entry* known = find_format(extension);
-    // windows' own pictures are images; a video named image192.mp4 keeps its badge and its tile
-    const bool picture_file = known && known->format.category == SKYGGN_CATEGORY_IMAGE;
-    if (is_app_icon_picture(file_name) ||
-        (picture_file && (is_account_picture(file_name) || is_windows_wallpaper(file_name)))) {
+    bool windows_picture = false;
+    if (known && known->format.category == SKYGGN_CATEGORY_IMAGE &&
+        FAILED(LOG_IF_FAILED(find_windows_picture(stream, limit, windows_picture)))) {
+        // a folder that could not be read leaves the badge on; the picture is made either way, from
+        // the start of the file the comparison may have left part read
+        windows_picture = false;
+        RETURN_IF_FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr));
+    }
+    if (windows_picture || is_app_icon_picture(file_name)) {
         options.badge.style = SKYGGN_BADGE_NONE;
         if (!damage) {
             options.placeholder = SKYGGN_PLACEHOLDER_NONE;

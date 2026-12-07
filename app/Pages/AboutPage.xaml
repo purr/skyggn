@@ -6,47 +6,50 @@
     Loaded="OnLoaded">
 
     <ScrollViewer>
-        <StackPanel Padding="{StaticResource PagePadding}" MaxWidth="{StaticResource PageMaxWidth}"
-                    Spacing="{StaticResource CardSpacing}">
-            <TextBlock x:Uid="AboutTitle" Style="{StaticResource PageTitleStyle}" />
+        <!-- the grid keeps the page centred: a scrollviewer placed a max-width stackpanel off to the right while the page was shorter than the window, and moved it back once it scrolled -->
+        <Grid>
+            <StackPanel Padding="{StaticResource PagePadding}" MaxWidth="{StaticResource PageMaxWidth}"
+                        Spacing="{StaticResource CardSpacing}">
+                <TextBlock x:Uid="AboutTitle" Style="{StaticResource PageTitleStyle}" />
 
-            <controls:SettingsCard x:Name="AppCard" x:Uid="AppCard" Header="skyggn">
-                <controls:SettingsCard.HeaderIcon>
-                    <ImageIcon x:Name="AppIcon" />
-                </controls:SettingsCard.HeaderIcon>
-                <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            </controls:SettingsCard>
+                <controls:SettingsCard x:Name="AppCard" x:Uid="AppCard" Header="skyggn">
+                    <controls:SettingsCard.HeaderIcon>
+                        <ImageIcon x:Name="AppIcon" />
+                    </controls:SettingsCard.HeaderIcon>
+                    <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </controls:SettingsCard>
 
-            <controls:SettingsCard x:Uid="LicenseCard">
-                <controls:SettingsCard.HeaderIcon>
-                    <FontIcon Glyph="&#xE8F1;" />
-                </controls:SettingsCard.HeaderIcon>
-                <Button x:Uid="LicensesButton" Click="OnLicensesClick" />
-            </controls:SettingsCard>
+                <controls:SettingsCard x:Uid="LicenseCard">
+                    <controls:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE8F1;" />
+                    </controls:SettingsCard.HeaderIcon>
+                    <Button x:Uid="LicensesButton" Click="OnLicensesClick" />
+                </controls:SettingsCard>
 
-            <TextBlock x:Uid="CreditsHeader" Style="{StaticResource SectionHeaderStyle}" />
+                <TextBlock x:Uid="CreditsHeader" Style="{StaticResource SectionHeaderStyle}" />
 
-            <controls:SettingsCard x:Uid="FFmpegThumbnailsCard">
-                <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/megakraken/FFmpegThumbnails" />
-            </controls:SettingsCard>
-            <controls:SettingsCard x:Uid="IcarosCard">
-                <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/Xanashi/Icaros" />
-            </controls:SettingsCard>
-            <controls:SettingsCard x:Uid="RecipeCard">
-                <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/microsoft/Windows-classic-samples/tree/main/Samples/Win7Samples/winui/shell/appshellintegration/RecipeThumbnailProvider" />
-            </controls:SettingsCard>
-            <controls:SettingsCard x:Uid="FFmpegCard" Header="FFmpeg">
-                <HyperlinkButton Content="ffmpeg.org" NavigateUri="https://ffmpeg.org" />
-            </controls:SettingsCard>
-            <controls:SettingsCard x:Uid="LibRawCard" Header="LibRaw">
-                <HyperlinkButton Content="libraw.org" NavigateUri="https://www.libraw.org" />
-            </controls:SettingsCard>
-            <controls:SettingsCard x:Uid="ArchiveCard">
-                <HyperlinkButton Content="libarchive.org" NavigateUri="https://www.libarchive.org" />
-            </controls:SettingsCard>
-            <controls:SettingsCard x:Uid="ToolkitCard">
-                <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/CommunityToolkit/Windows" />
-            </controls:SettingsCard>
-        </StackPanel>
+                <controls:SettingsCard x:Uid="FFmpegThumbnailsCard">
+                    <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/megakraken/FFmpegThumbnails" />
+                </controls:SettingsCard>
+                <controls:SettingsCard x:Uid="IcarosCard">
+                    <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/Xanashi/Icaros" />
+                </controls:SettingsCard>
+                <controls:SettingsCard x:Uid="RecipeCard">
+                    <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/microsoft/Windows-classic-samples/tree/main/Samples/Win7Samples/winui/shell/appshellintegration/RecipeThumbnailProvider" />
+                </controls:SettingsCard>
+                <controls:SettingsCard x:Uid="FFmpegCard" Header="FFmpeg">
+                    <HyperlinkButton Content="ffmpeg.org" NavigateUri="https://ffmpeg.org" />
+                </controls:SettingsCard>
+                <controls:SettingsCard x:Uid="LibRawCard" Header="LibRaw">
+                    <HyperlinkButton Content="libraw.org" NavigateUri="https://www.libraw.org" />
+                </controls:SettingsCard>
+                <controls:SettingsCard x:Uid="ArchiveCard">
+                    <HyperlinkButton Content="libarchive.org" NavigateUri="https://www.libarchive.org" />
+                </controls:SettingsCard>
+                <controls:SettingsCard x:Uid="ToolkitCard">
+                    <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/CommunityToolkit/Windows" />
+                </controls:SettingsCard>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

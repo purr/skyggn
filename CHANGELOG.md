@@ -3,6 +3,16 @@
 what changed in each release of skyggn. a release's section here is also its text on the
 releases page.
 
+## [unreleased]
+
+- windows' own account pictures and wallpapers are recognised by their contents instead of their
+  names: a photo of yours called `user.png` or `img12.jpg` keeps its badge, and a picture windows
+  adds later loses it too.
+- with the tile turned off, the thumbnails page's preview shows windows' icon for a file without a
+  picture, as explorer does, instead of an "unexpected hresult" error.
+- the app's pages stay centred: a short page, like file types with every group closed, sat off to
+  the right and jumped left when a group opened.
+
 ## [0.1.2]
 
 - **make thumbnails now**, on the app's general page: paste or pick a folder, with or without its

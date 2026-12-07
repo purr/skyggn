@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -12,6 +13,9 @@ public sealed class PreviewItem(string path, string label) : INotifyPropertyChan
     // one thumbnail is made at a time. requests that come in meanwhile (a slider being dragged
     // sends one per step) fold into a single one made after it, with the settings as they are then:
     // made one each, they queued up and the preview fell seconds behind the slider.
+    // HRESULT_FROM_WIN32(ERROR_NOT_FOUND): the engine found no picture in the file
+    private const int NoPicture = unchecked((int)0x80070490);
+
     private bool _making;
     private bool _again;
     private uint _size;
@@ -56,18 +60,35 @@ public sealed class PreviewItem(string path, string label) : INotifyPropertyChan
     {
         try
         {
-            var (pixels, width, height) = await Task.Run(() => Engine.Thumbnail(Path, size));
-            var bitmap = new WriteableBitmap(width, height);
-            using (var stream = bitmap.PixelBuffer.AsStream())
+            Show(await BitmapOf(await Task.Run(() => Engine.Thumbnail(Path, size))), "");
+        }
+        // no picture with the tile turned off leaves explorer to draw windows' icon, so the preview
+        // draws it too: it showed an "unexpected hresult" error instead
+        catch (EngineException error) when (error.HResult32 == NoPicture)
+        {
+            try
             {
-                await stream.WriteAsync(pixels);
+                Show(await BitmapOf(await Task.Run(() => ShellIcon.Pixels(Path, (int)size))), "");
             }
-            Show(bitmap, "");
+            catch (Exception iconError) when (iconError is COMException or InvalidOperationException)
+            {
+                Show(null, Text.Format("PreviewFailed", iconError.Message));
+            }
         }
         catch (EngineException error)
         {
             Show(null, Text.Format("PreviewFailed", error.Message));
         }
+    }
+
+    private static async Task<WriteableBitmap> BitmapOf((byte[] Pixels, int Width, int Height) picture)
+    {
+        var bitmap = new WriteableBitmap(picture.Width, picture.Height);
+        using (var stream = bitmap.PixelBuffer.AsStream())
+        {
+            await stream.WriteAsync(picture.Pixels);
+        }
+        return bitmap;
     }
 
     private void Show(ImageSource? image, string hint)
